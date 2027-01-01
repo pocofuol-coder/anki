@@ -1,4 +1,4 @@
-const CACHE='deck-opener-v1';
+const CACHE='deck-opener-v2';
 const FILES=['./','./index.html',
 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-asm.js',

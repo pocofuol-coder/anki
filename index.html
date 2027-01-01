@@ -25,6 +25,11 @@ button,.pick{font:inherit;min-height:52px;border:0;border-radius:10px;padding:12
 [hidden]{display:none!important}
 .row{display:flex;gap:12px;align-items:center}.row>*{flex:1}
 iframe{flex:1;width:100%;border:0;border-top:6px solid var(--rule);border-radius:10px;background:#fff}
+#opts{display:flex;flex-direction:column;gap:8px;max-height:42%;overflow:auto;flex-shrink:0;padding:3px}
+#opts.letters{flex-direction:row}#opts.letters button{flex:1}
+#opts button{text-align:left;border:3px solid transparent}#opts.letters button{text-align:center}
+#opts .sel{border-color:var(--blue)}#opts .right{background:#1f7a45;color:#fff}#opts .wrong{background:#b3293f;color:#fff}
+iframe{min-height:160px}
 </style></head><body><main>
 <h1>Deck Opener</h1>
 <label class="pick primary">Open .apkg file<input type="file" id="file"></label>
@@ -33,6 +38,7 @@ iframe{flex:1;width:100%;border:0;border-top:6px solid var(--rule);border-radius
 <section id="study" hidden>
 <div class="row"><button id="back">All decks</button><span id="count"></span><button id="shuffle">Shuffle</button></div>
 <iframe id="view" sandbox="allow-same-origin" title="Flashcard"></iframe>
+<div id="opts"></div>
 <button id="flip" class="primary">Show answer</button>
 <div class="row" id="rate"><button id="again">Again</button><button id="good" class="primary">Got it</button></div>
 </section></main>
@@ -96,7 +102,7 @@ function showDecks(){
   say(decks.length?'Pick a deck to study.':'This file has no cards.');
   for(const d of decks){const b=document.createElement('button'),n=document.createElement('span'),c=document.createElement('span');
     n.textContent=d.name;c.textContent=d.cards.length+' cards';b.append(n,c);
-    b.onclick=()=>{queue=[...d.cards];$('decks').hidden=true;$('study').hidden=false;say(d.name);next()};
+    b.onclick=()=>{queue=[...d.cards];$('decks').hidden=true;$('study').hidden=false;deckName=d.name;next()};
     $('decks').append(b)}
 }
 
@@ -124,6 +130,48 @@ async function dataUrl(name){
   return new Promise(r=>{const x=new FileReader();x.onload=()=>r(x.result);x.readAsDataURL(blob)});
 }
 
+const plain=h=>new DOMParser().parseFromString(h.replace(/<br\s*\/?>|<\/(div|p|li|tr)>/gi,'$&\n'),'text/html').body.textContent.trim();
+let picked=new Set(),deckName='';
+function choices(card){
+  const{m,vals}=card,t=m.tmpls[m.cloze?0:card.ord];
+  const F=m.fields.map((n,i)=>[n.trim(),plain(vals[i]||'')]);
+  let o=F.filter(([n,v])=>v&&/^(q_?\d+|(option|choice|opt)[ _-]?([a-h]|\d)|[a-e])$/i.test(n)).map(x=>x[1]),letters=false;
+  if(o.length<2){
+    const html=fill(t.q,card,false,'');
+    const l=plain(html).split('\n').map(x=>x.match(/^\s*\(?([A-Ha-h])[.)\]:]\s*(\S.*)/)).filter(Boolean);
+    if(l.length>1){o=l.map(x=>x[2].trim());letters=true}
+    else o=[...new DOMParser().parseFromString(html,'text/html').querySelectorAll('li')].map(x=>x.textContent.trim());
+  }
+  if(o.length<2)return null;
+  const field=F.find(([n,v])=>v&&/^(answers?|correct([ _]?(answer|option))?s?|ans|key)$/i.test(n));
+  const src=field?field[1]:plain(fill(t.a,card,true,''));
+  let right=[],x;
+  if(/^[01](\s+[01])+$/.test(src))right=src.split(/\s+/).flatMap((v,i)=>v=='1'?[i]:[]);
+  else if(x=src.match(/^\(?([A-Ha-h](\s*(,|&|and)\s*[A-Ha-h])*)\)?[.)]?$/)||src.match(/^\(?([A-H])[.)]\s/)||src.match(/(?:[Aa]nswer|[Cc]orrect(?: [Oo]ption)?)\s*(?:is)?\s*[:\-–]?\s*(?:[Oo]ption\s*)?\(?([A-H])(?![A-Za-z])/))
+    right=x[1].replace(/and/g,',').match(/[A-Ha-h]/g).map(c=>c.toUpperCase().charCodeAt(0)-65);
+  else{const i=o.findIndex(v=>v.toLowerCase()==src.replace(/^(correct )?answer\s*:\s*/i,'').toLowerCase());if(i>=0)right=[i]}
+  return{o,letters,right:right.filter(i=>i<o.length)};
+}
+function showOptions(){
+  const ch=choices(current),box=$('opts');box.textContent='';box.className=ch?.letters?'letters':'';
+  $('flip').textContent=ch&&ch.right.length>1?'Check answer':'Show answer';
+  say(deckName);if(!ch)return;
+  const L=i=>String.fromCharCode(65+i),multi=ch.right.length>1;
+  if(multi&&!back)say('Choose '+ch.right.length+' answers, then check.');
+  ch.o.forEach((v,i)=>{const b=document.createElement('button');
+    b.textContent=ch.letters?L(i):L(i)+'. '+v;
+    if(picked.has(i))b.className='sel';
+    if(back&&ch.right.length){if(ch.right.includes(i))b.className='right';else if(picked.has(i))b.className='wrong'}
+    b.onclick=()=>{if(back)return;
+      if(multi){picked.has(i)?picked.delete(i):picked.add(i);showOptions()}
+      else{picked=new Set([i]);back=true;render()}};
+    box.append(b)});
+  if(back&&picked.size){
+    const ok=picked.size==ch.right.length&&ch.right.every(i=>picked.has(i));
+    say(!ch.right.length?'Check the card for the correct answer.':ok?'Correct.':'Not quite. Correct answer: '+ch.right.map(L).join(', '));
+  }
+}
+
 let turn=0;
 async function render(){
   const mine=++turn,c=current,t=c.m.tmpls[c.m.cloze?0:c.ord];
@@ -135,11 +183,11 @@ async function render(){
     const u=await dataUrl(el.getAttribute('src'));if(u)el.setAttribute('src',u)}
   if(mine!=turn)return;
   $('view').srcdoc=`<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0;padding:24px;background:#fff;color:#111}.card{font:22px/1.5 -apple-system,sans-serif;text-align:center}img,video{max-width:100%;height:auto}.cloze{color:#2257c4;font-weight:bold}${c.m.css||''}</style><body class="card card${c.ord+1}">${doc.head.innerHTML}${doc.body.innerHTML}`;
-  $('flip').hidden=back;$('rate').hidden=!back;
+  showOptions();$('flip').hidden=back;$('rate').hidden=!back;
   $('count').textContent=queue.length+' left';
 }
 function next(){
-  current=queue[0];back=false;
+  current=queue[0];back=false;picked=new Set();
   if(!current){showDecks();say('Deck finished. Pick another, or the same one to repeat.');return}
   render();
 }
