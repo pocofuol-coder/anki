@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Deck Opener</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Deck Opener">
+<meta name="claude:search" content="An .apkg flashcard viewer for iPad. Open an Anki deck file, pick a deck, flip cards and repeat the ones you miss. Large touch buttons on an index-card layout.">
+<style>
+:root{color-scheme:light;--bg:#dfe7ee;--card:#fff;--ink:#17263a;--mute:#55687d;--rule:#d6455d;--blue:#2257c4;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#121a26;--card:#1d2939;--ink:#e8eef5;--mute:#9db0c5;--rule:#ef7085;--blue:#7fa8ff}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#121a26;--card:#1d2939;--ink:#e8eef5;--mute:#9db0c5;--rule:#ef7085;--blue:#7fa8ff}
+html,body{height:100%;margin:0;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,system-ui,sans-serif}
+main{max-width:820px;height:100%;margin:auto;padding:16px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+h1{font:600 28px/1.2 ui-serif,Georgia,serif;margin:0}
+button,.pick{font:inherit;min-height:52px;border:0;border-radius:10px;padding:12px 20px;background:var(--card);color:var(--ink);cursor:pointer}
+.primary{background:var(--blue);color:var(--bg);font-weight:600}
+.pick{display:block;text-align:center;box-sizing:border-box}
+.pick input{position:absolute;opacity:0;width:1px}
+:focus-visible,.pick:focus-within{outline:3px solid var(--blue)}
+#status{color:var(--mute);margin:0}
+#decks{display:flex;flex-direction:column;gap:8px;overflow:auto}
+#decks button{display:flex;justify-content:space-between;gap:12px;text-align:left}
+#study{flex:1;display:flex;flex-direction:column;gap:12px;min-height:0}
+[hidden]{display:none!important}
+.row{display:flex;gap:12px;align-items:center}.row>*{flex:1}
+iframe{flex:1;width:100%;border:0;border-top:6px solid var(--rule);border-radius:10px;background:#fff}
+</style></head><body><main>
+<h1>Deck Opener</h1>
+<label class="pick primary">Open .apkg file<input type="file" id="file"></label>
+<p id="status" role="status">Choose a deck file from the Files app. It stays on this iPad.</p>
+<div id="decks"></div>
+<section id="study" hidden>
+<div class="row"><button id="back">All decks</button><span id="count"></span><button id="shuffle">Shuffle</button></div>
+<iframe id="view" sandbox="allow-same-origin" title="Flashcard"></iframe>
+<button id="flip" class="primary">Show answer</button>
+<div class="row" id="rate"><button id="again">Again</button><button id="good" class="primary">Got it</button></div>
+</section></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-asm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fzstd@0.1.1/umd/index.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let zip,media={},decks=[],queue=[],current,back=false,modern=false;
+const say=t=>$('status').textContent=t;
+const unz=u=>u[0]==40&&u[1]==181&&u[2]==47&&u[3]==253?fzstd.decompress(u):u;
+const text=u=>new TextDecoder().decode(u);
+
+function proto(u){ // minimal protobuf reader
+  const out={};let i=0;
+  const num=()=>{let v=0,m=1,b;do{b=u[i++];v+=(b&127)*m;m*=128}while(b&128);return v};
+  while(i<u.length){const k=num(),f=Math.floor(k/8),w=k&7;let v;
+    if(w==0)v=num();else if(w==2){const n=num();v=u.subarray(i,i+=n)}else if(w==5)v=u.subarray(i,i+=4);else if(w==1)v=u.subarray(i,i+=8);else break;
+    (out[f]=out[f]||[]).push(v)}
+  return out;
+}
+const str=(p,f)=>p[f]?text(p[f][0]):'';
+
+async function load(buf){
+  say('Opening…');$('decks').textContent='';$('study').hidden=true;
+  zip=await JSZip.loadAsync(buf);
+  const f=zip.file('collection.anki21b')||zip.file('collection.anki21')||zip.file('collection.anki2');
+  if(!f)throw Error('No card collection inside this file.');
+  modern=f.name.endsWith('b');
+  const SQL=await initSqlJs();
+  const db=new SQL.Database(unz(await f.async('uint8array')));
+  const q=s=>db.exec(s)[0]?.values||[];
+
+  media={};const mf=zip.file('media');
+  if(mf){const raw=unz(await mf.async('uint8array'));
+    if(modern)(proto(raw)[1]||[]).forEach((e,i)=>media[str(proto(e),1)]=String(i));
+    else for(const[k,v]of Object.entries(JSON.parse(text(raw))))media[v]=k;}
+
+  const models={},names={};
+  if(q("select name from sqlite_master where name='notetypes'").length){
+    for(const[id,,c]of q('select id,name,config from notetypes not indexed')){const p=proto(c);models[id]={cloze:p[1]?.[0]==1,css:str(p,3),fields:[],tmpls:[]}}
+    for(const[n,o,name]of q('select ntid,ord,name from fields'))models[n].fields[o]=name;
+    for(const[n,o,c]of q('select ntid,ord,config from templates')){const p=proto(c);models[n].tmpls[o]={q:str(p,1),a:str(p,2)}}
+    for(const[id,name]of q('select id,name from decks not indexed'))names[id]=name.split('\x1f').join(' › ');
+  }else{
+    const[m,d]=q('select models,decks from col')[0];
+    for(const[id,x]of Object.entries(JSON.parse(m)))models[id]={cloze:x.type==1,css:x.css,fields:x.flds.map(y=>y.name),tmpls:x.tmpls.map(t=>({q:t.qfmt,a:t.afmt}))};
+    for(const[id,x]of Object.entries(JSON.parse(d)))names[id]=x.name.split('::').join(' › ');
+  }
+  const by={};
+  for(const[did,ord,mid,flds]of q('select case when c.odid>0 then c.odid else c.did end,c.ord,n.mid,n.flds from cards c join notes n on n.id=c.nid order by n.id,c.ord')){
+    const m=models[mid];if(m)(by[did]=by[did]||[]).push({m,ord,vals:flds.split('\x1f')});
+  }
+  db.close();
+  decks=Object.entries(by).map(([id,cards])=>({name:names[id]||'Unnamed deck',cards})).sort((a,b)=>a.name.localeCompare(b.name));
+  showDecks();
+}
+
+function showDecks(){
+  $('study').hidden=true;$('decks').hidden=false;$('decks').textContent='';
+  say(decks.length?'Pick a deck to study.':'This file has no cards.');
+  for(const d of decks){const b=document.createElement('button'),n=document.createElement('span'),c=document.createElement('span');
+    n.textContent=d.name;c.textContent=d.cards.length+' cards';b.append(n,c);
+    b.onclick=()=>{queue=[...d.cards];$('decks').hidden=true;$('study').hidden=false;say(d.name);next()};
+    $('decks').append(b)}
+}
+
+function fill(t,card,answer,front){
+  const{m,vals,ord}=card,get=n=>vals[m.fields.indexOf(n)]||'';
+  let prev;
+  do{prev=t;t=t.replace(/{{([#^])([^}]+)}}([\s\S]*?){{\/\2}}/g,(_,k,n,body)=>{
+    const c=/^c(\d+)$/.exec(n),has=c&&m.cloze?+c[1]==ord+1:get(n).trim()!=='';
+    return (k=='#')==has?body:''})}while(t!==prev);
+  return t.replace(/{{([^}]+)}}/g,(_,key)=>{
+    if(key=='FrontSide')return front;
+    const parts=key.split(':'),name=parts.pop();let v=get(name);
+    if(parts.includes('cloze'))v=v.replace(/{{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?}}/g,(_,n,a,h)=>+n!=ord+1?a:answer?`<span class="cloze">${a}</span>`:`<span class="cloze">[${h||'...'}]</span>`);
+    if(parts.includes('text'))v=v.replace(/<[^>]*>/g,'');
+    if(parts.includes('type'))v=answer?v:'';
+    if(parts.includes('hint')&&v)v=`<details><summary>${name}</summary>${v}</details>`;
+    return v});
+}
+
+const mime={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',svg:'image/svg+xml',webp:'image/webp',mp3:'audio/mpeg',m4a:'audio/mp4',wav:'audio/wav',ogg:'audio/ogg',mp4:'video/mp4'};
+async function dataUrl(name){
+  let key=name;try{if(!(key in media))key=decodeURIComponent(name)}catch(e){}
+  const f=media[key]!==undefined&&zip.file(media[key]);if(!f)return null;
+  const blob=new Blob([unz(await f.async('uint8array'))],{type:mime[key.split('.').pop().toLowerCase()]||''});
+  return new Promise(r=>{const x=new FileReader();x.onload=()=>r(x.result);x.readAsDataURL(blob)});
+}
+
+let turn=0;
+async function render(){
+  const mine=++turn,c=current,t=c.m.tmpls[c.m.cloze?0:c.ord];
+  const front=fill(t.q,c,false,'');
+  let html=back?fill(t.a,c,true,fill(t.q,c,true,'')):front;
+  html=html.replace(/\[sound:([^\]]+)\]/g,'<audio controls src="$1"></audio>');
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  for(const el of doc.querySelectorAll('img[src],audio[src],video[src],source[src]')){
+    const u=await dataUrl(el.getAttribute('src'));if(u)el.setAttribute('src',u)}
+  if(mine!=turn)return;
+  $('view').srcdoc=`<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0;padding:24px;background:#fff;color:#111}.card{font:22px/1.5 -apple-system,sans-serif;text-align:center}img,video{max-width:100%;height:auto}.cloze{color:#2257c4;font-weight:bold}${c.m.css||''}</style><body class="card card${c.ord+1}">${doc.head.innerHTML}${doc.body.innerHTML}`;
+  $('flip').hidden=back;$('rate').hidden=!back;
+  $('count').textContent=queue.length+' left';
+}
+function next(){
+  current=queue[0];back=false;
+  if(!current){showDecks();say('Deck finished. Pick another, or the same one to repeat.');return}
+  render();
+}
+$('flip').onclick=()=>{back=true;render()};
+$('good').onclick=()=>{queue.shift();next()};
+$('again').onclick=()=>{queue.push(queue.shift());next()};
+$('shuffle').onclick=()=>{for(let i=queue.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[queue[i],queue[j]]=[queue[j],queue[i]]}next()};
+$('back').onclick=showDecks;
+const fail=e=>say('Could not open this file: '+e.message+' Try exporting the deck again as .apkg.');
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)try{await load(await f.arrayBuffer())}catch(x){fail(x)}};
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{if(!zip)say('Ready to use offline. Choose a deck file.')}).catch(()=>say('Offline setup failed. Reload while online.'))}
+</script></body></html>
